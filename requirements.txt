@@ -1,0 +1,8 @@
+# 실행에 필요한 최소 의존성
+requests>=2.31          # HTTP 수집, AI API 호출
+beautifulsoup4>=4.12    # 방법 2 — 크롤링 파싱
+matplotlib>=3.8         # 차트
+openpyxl>=3.1           # 엑셀 내보내기
+
+# 테스트 (개발용)
+pytest>=8.0

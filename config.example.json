@@ -1,0 +1,71 @@
+{
+  "_comment": "이 파일을 config.json 으로 복사해 쓰세요. API 키는 여기에 적지 않습니다 — .env 에 넣고 ai.api_key_env 로 가리킵니다.",
+
+  "sources": [
+    {
+      "name": "google-news-성지순례",
+      "method": "rss",
+      "category": "성지순례",
+      "url": "https://news.google.com/rss/search?q=%EC%84%B1%EC%A7%80%EC%88%9C%EB%A1%80&hl=ko&gl=KR&ceid=KR:ko",
+      "enabled": true
+    },
+    {
+      "name": "google-news-천주교성지",
+      "method": "rss",
+      "category": "천주교",
+      "url": "https://news.google.com/rss/search?q=%EC%B2%9C%EC%A3%BC%EA%B5%90+%EC%84%B1%EC%A7%80&hl=ko&gl=KR&ceid=KR:ko",
+      "enabled": true
+    },
+    {
+      "name": "google-news-종교관광",
+      "method": "rss",
+      "category": "종교관광",
+      "url": "https://news.google.com/rss/search?q=%EC%A2%85%EA%B5%90%EA%B4%80%EA%B4%91&hl=ko&gl=KR&ceid=KR:ko",
+      "enabled": true
+    },
+    {
+      "name": "google-news-순례길",
+      "method": "rss",
+      "category": "순례길",
+      "url": "https://news.google.com/rss/search?q=%EC%88%9C%EB%A1%80%EA%B8%B8&hl=ko&gl=KR&ceid=KR:ko",
+      "enabled": true
+    },
+    {
+      "name": "korea.kr-정책브리핑",
+      "method": "crawl",
+      "category": "정책·관광",
+      "url": "https://www.korea.kr/news/policyNewsList.do",
+      "enabled": true,
+      "_note": "robots.txt 가 전체 허용이고 공공누리 자료라 크롤링 대상으로 골랐습니다. AI 봇을 막아 둔 언론사 사이트는 대상에서 뺐습니다."
+    }
+  ],
+
+  "collection": {
+    "dedup_policy": "skip",
+    "request_timeout_sec": 20,
+    "request_delay_sec": 1.0,
+    "user_agent": "Mozilla/5.0 (compatible; NewsInsightBot/1.0; +https://github.com/linkcontent7-huisun/A2-2)",
+    "crawl_keywords": [
+      "관광", "여행", "순례", "성지", "문화재", "유산", "축제", "걷기", "둘레길", "종교"
+    ],
+    "_note": "crawl_keywords 는 크롤링 목록에서 제목에 이 말이 든 기사만 남깁니다. 정책브리핑 목록이 주제를 가리지 않기 때문입니다."
+  },
+
+  "cleaning": {
+    "min_body_chars": 30
+  },
+
+  "ai": {
+    "provider": "gemini",
+    "api_key_env": "GEMINI_API_KEY"
+  },
+
+  "storage": {
+    "db_path": "data/news.db",
+    "output_dir": "output"
+  },
+
+  "logging": {
+    "level": "INFO"
+  }
+}
