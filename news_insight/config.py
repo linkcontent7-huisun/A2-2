@@ -36,7 +36,26 @@ def load_dotenv(path: Path | None = None) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+        key, value = key.strip(), value.strip().strip("'\"")
+        # setdefault 만 쓰면 값이 빈 문자열인 환경 변수도 "이미 있음"으로 보아
+        # .env 의 진짜 값을 덮지 못한다. CI 나 셸에 `GEMINI_API_KEY=` 가 남아 있으면
+        # .env 에 키를 제대로 넣어 두고도 "키가 없습니다" 를 보게 된다.
+        if not os.environ.get(key, "").strip():
+            os.environ[key] = value
+
+
+def _number(section: dict, key: str, default, cast):
+    """설정에서 숫자를 읽는다. 숫자가 아니면 ConfigError 로 알린다.
+
+    `int(...)` 를 그대로 쓰면 `"20초"` 같은 값에서 ValueError 가 나는데, main 은
+    ConfigError 만 잡으므로 다른 설정 오류와 달리 이것만 raw traceback 으로 끝난다.
+    게다가 로거는 설정을 읽은 뒤에 세우므로 로그에도 남지 않는다.
+    """
+    raw = section.get(key, default)
+    try:
+        return cast(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{key} 는 숫자여야 합니다: {raw!r}") from None
 
 
 @dataclass(frozen=True)
@@ -141,10 +160,17 @@ def load_config(path: str | Path | None = None) -> Config:
             f"dedup_policy 는 {' 또는 '.join(sorted(DEDUP_POLICIES))} 여야 합니다: {dedup_policy!r}"
         )
 
-    delay = float(collection.get("request_delay_sec", 1.0))
+    delay = _number(collection, "request_delay_sec", 1.0, float)
     if delay < 0.5:
         # 크롤링 대상 서버에 부담을 주지 않기 위한 최소선. 명세의 제약 사항이기도 하다.
         raise ConfigError("request_delay_sec 는 0.5초 이상이어야 합니다 (과도한 요청 금지).")
+
+    # request_delay_sec 는 아래 한도를 검사하는데 timeout 만 빠져 있었다.
+    # 0 이나 음수를 그대로 넘기면 requests 가 ValueError 를 던지는데, 그건
+    # RequestException 이 아니라 재시도 처리에 걸리지 않는다.
+    request_timeout = _number(collection, "request_timeout_sec", 20, int)
+    if request_timeout < 1:
+        raise ConfigError(f"request_timeout_sec 는 1 이상이어야 합니다: {request_timeout}")
 
     ai = data.get("ai", {})
     llm_provider = str(ai.get("provider", "gemini")).lower()
@@ -155,7 +181,7 @@ def load_config(path: str | Path | None = None) -> Config:
     return Config(
         sources=sources,
         dedup_policy=dedup_policy,
-        request_timeout_sec=int(collection.get("request_timeout_sec", 20)),
+        request_timeout_sec=request_timeout,
         request_delay_sec=delay,
         user_agent=str(
             collection.get(
@@ -167,7 +193,7 @@ def load_config(path: str | Path | None = None) -> Config:
         llm_api_key_env=str(ai.get("api_key_env", "GEMINI_API_KEY")),
         db_path=(ROOT / str(storage.get("db_path", "data/news.db"))).resolve(),
         output_dir=(ROOT / str(storage.get("output_dir", "output"))).resolve(),
-        min_body_chars=int(data.get("cleaning", {}).get("min_body_chars", 50)),
+        min_body_chars=_number(data.get("cleaning", {}), "min_body_chars", 50, int),
         log_level=str(data.get("logging", {}).get("level", "INFO")).upper(),
         _raw=data,
     )
