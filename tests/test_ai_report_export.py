@@ -7,7 +7,10 @@ import json
 import pytest
 
 from conftest import FakeAi, make_clean, write_config
-from news_insight import charts, exporter, report
+import os
+
+from news_insight import ai as ai_module
+from news_insight import charts, config as config_module, exporter, report
 from news_insight.ai import AiCallError, AiKeyMissingError, GeminiClient, _parse_json_text
 from news_insight.analyzer import AnalysisError, analyze
 from news_insight.config import ConfigError, load_config
@@ -326,3 +329,126 @@ def test_수집_방법으로_소스를_고른다(tmp_path, monkeypatch):
     config = load_config(write_config(tmp_path, sources=sources))
     assert [source.name for source in config.sources_for(method="rss")] == ["a"]
     assert len(config.sources_for()) == 2  # 꺼 둔 소스는 항상 빠진다
+
+
+# ---------------------------------------------------------------------------
+# 회귀 — 코드 리뷰(2026-08-20). A2-1 에서 찾은 결함이 여기에도 있었다.
+#
+# 아래는 전부 "고치기 전에는 실패하던" 경로다. 기존 94개가 통과하는 동안
+# 한 번도 밟히지 않았다.
+# ---------------------------------------------------------------------------
+
+
+class _Resp:
+    def __init__(self, status_code, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no json")
+        return self._payload
+
+
+@pytest.fixture
+def _no_sleep(monkeypatch):
+    monkeypatch.setattr(ai_module.time, "sleep", lambda _s: None)
+
+
+def _post_sequence(monkeypatch, responses):
+    calls = []
+    queue = list(responses)
+
+    def fake_post(url, **_kwargs):
+        calls.append(url)
+        return queue.pop(0) if queue else _Resp(500, text="응답 소진")
+
+    monkeypatch.setattr(ai_module.requests, "post", fake_post)
+    return calls
+
+
+def _gemini_ok(text='{"ok": 1}'):
+    return _Resp(200, {"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+
+def test_이백인데_JSON_이_아니면_다음_모델을_시도한다(monkeypatch, _no_sleep):
+    """프록시가 200 에 HTML 오류 페이지를 실어 보내는 경우.
+
+    고치기 전에는 _post 의 response.json() 이 else 절에 있어 JSONDecodeError 가
+    AiCallError 로 감싸이지 않았고, 그대로 빠져나가 모델 폴백이 건너뛰어졌다.
+    """
+    calls = _post_sequence(
+        monkeypatch, [_Resp(200, None, text="<html>502</html>"), _gemini_ok()]
+    )
+    assert ai_module.GeminiClient("key").complete_json("p", {}) == {"ok": 1}
+    assert len(calls) == 2
+
+
+def test_JSON_이_깨져_와도_다음_모델을_시도한다(monkeypatch, _no_sleep):
+    """빈 응답은 이미 continue 로 넘기면서, 정작 깨진 JSON 만 루프를 끝내고 있었다."""
+    calls = _post_sequence(monkeypatch, [_gemini_ok("죄송합니다, 답변할 수 없습니다"), _gemini_ok()])
+    assert ai_module.GeminiClient("key").complete_json("p", {}) == {"ok": 1}
+    assert len(calls) == 2
+
+
+def test_choices_가_비면_AiCallError_로_알린다(monkeypatch, _no_sleep):
+    """콘텐츠 필터에 걸리면 200 과 함께 choices 가 빈 배열로 온다.
+
+    고치기 전에는 그대로 인덱싱해 IndexError 가 났고 gpt-4o 폴백도 못 했다.
+    """
+    calls = _post_sequence(
+        monkeypatch,
+        [
+            _Resp(200, {"choices": []}),
+            _Resp(200, {"choices": [{"message": {"content": '{"ok": 1}'}}]}),
+        ],
+    )
+    assert ai_module.OpenAiClient("key").complete_json("p", {}) == {"ok": 1}
+    assert len(calls) == 2
+
+
+def test_빈_환경변수는_dotenv_값을_가리지_않는다(monkeypatch, tmp_path):
+    """셸이나 CI 에 `GEMINI_API_KEY=` 가 남아 있는 상황."""
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=real-key\n", encoding="utf-8")
+    monkeypatch.setattr("news_insight.config.ROOT", tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    config_module.load_dotenv()
+    assert os.environ["GEMINI_API_KEY"] == "real-key"
+
+
+def test_이미_있는_환경변수는_dotenv_가_덮지_않는다(monkeypatch, tmp_path):
+    """위 수정이 원래 규칙(셸 값 우선)을 깨지 않았는지 확인한다."""
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.setattr("news_insight.config.ROOT", tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "from-shell")
+    config_module.load_dotenv()
+    assert os.environ["GEMINI_API_KEY"] == "from-shell"
+
+
+@pytest.mark.parametrize("bad", [0, -5])
+def test_요청_타임아웃이_1_미만이면_거부한다(tmp_path, bad):
+    """request_delay_sec 는 하한을 검사하는데 timeout 만 빠져 있었다.
+
+    0 을 넘기면 requests 가 ValueError 를 던지는데 재시도 처리에 걸리지 않는다.
+    """
+    path = write_config(
+        tmp_path,
+        collection={"dedup_policy": "skip", "request_delay_sec": 1.0, "request_timeout_sec": bad},
+    )
+    with pytest.raises(ConfigError, match="1 이상"):
+        load_config(path)
+
+
+def test_숫자_자리에_글자가_오면_설정오류로_알린다(tmp_path):
+    """`int("20초")` 는 ValueError 를 던지는데 main 은 ConfigError 만 잡는다.
+
+    고치기 전에는 다른 설정 오류와 달리 이것만 raw traceback 으로 끝났다.
+    로거는 설정을 읽은 뒤에 세우므로 로그에도 남지 않았다.
+    """
+    path = write_config(
+        tmp_path,
+        collection={"dedup_policy": "skip", "request_delay_sec": 1.0, "request_timeout_sec": "20초"},
+    )
+    with pytest.raises(ConfigError, match="숫자여야"):
+        load_config(path)
